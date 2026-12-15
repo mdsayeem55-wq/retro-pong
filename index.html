@@ -1,0 +1,159 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<title>Retro Pong</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #000; overflow: hidden; touch-action: none; }
+  body { display: flex; align-items: center; justify-content: center; }
+  canvas {
+    height: 100vh; max-width: 100vw; aspect-ratio: 3 / 5;
+    image-rendering: pixelated; background: #0a0a0a;
+  }
+  /* CRT scanlines */
+  body::after {
+    content: ""; position: fixed; inset: 0; pointer-events: none;
+    background: repeating-linear-gradient(0deg, rgba(0,0,0,.18) 0 2px, transparent 2px 4px);
+  }
+</style>
+</head>
+<body>
+<canvas id="g" width="360" height="600"></canvas>
+<script>
+const cv = document.getElementById('g'), ctx = cv.getContext('2d');
+const W = 360, H = 600, PW = 70, PH = 10, BS = 10, WIN = 7;
+const GREEN = '#33ff66';
+const DIFFS = [
+  { name: 'EASY',   speed: 2.2, err: 40 },
+  { name: 'MEDIUM', speed: 3.4, err: 18 },
+  { name: 'HARD',   speed: 5.2, err: 4 }
+];
+const BTN = { x: 80, w: 200, h: 44, y0: 320, gap: 60 };
+let diff = 1, aiErr = 0;
+let state = 'menu', px, ax, bx, by, vx, vy, ps, as, targetX, msg = '';
+
+// --- sound (8-bit beeps) ---
+let actx;
+function beep(f, d = 0.08) {
+  try {
+    actx = actx || new (window.AudioContext || window.webkitAudioContext)();
+    const o = actx.createOscillator(), g = actx.createGain();
+    o.type = 'square'; o.frequency.value = f;
+    g.gain.value = 0.06; o.connect(g); g.connect(actx.destination);
+    o.start(); o.stop(actx.currentTime + d);
+  } catch (e) {}
+}
+
+function resetBall(dir) {
+  aiErr = (Math.random() * 2 - 1) * DIFFS[diff].err;
+  bx = W / 2; by = H / 2;
+  const a = (Math.random() * 0.8 - 0.4);
+  vx = 3 * Math.sin(a) * 1.5; vy = 4 * dir;
+}
+function newGame() {
+  px = ax = W / 2 - PW / 2; targetX = px; ps = as = 0;
+  resetBall(1); state = 'play';
+}
+
+// --- input: drag finger / mouse, or arrow keys ---
+function setTarget(clientX) {
+  const r = cv.getBoundingClientRect();
+  targetX = (clientX - r.left) / r.width * W - PW / 2;
+}
+cv.addEventListener('pointerdown', e => {
+  if (actx && actx.state === 'suspended') actx.resume();
+  if (state === 'over') { state = 'menu'; return; }
+  if (state === 'menu') {
+    const r = cv.getBoundingClientRect();
+    const x = (e.clientX - r.left) / r.width * W, y = (e.clientY - r.top) / r.height * H;
+    for (let i = 0; i < 3; i++) {
+      const by0 = BTN.y0 + i * BTN.gap;
+      if (x >= BTN.x && x <= BTN.x + BTN.w && y >= by0 && y <= by0 + BTN.h) { diff = i; beep(600); newGame(); }
+    }
+    return;
+  }
+  setTarget(e.clientX);
+});
+cv.addEventListener('pointermove', e => { if (e.buttons || e.pointerType === 'touch') setTarget(e.clientX); });
+const keys = {};
+addEventListener('keydown', e => {
+  keys[e.key] = true;
+  if (state === 'over' && (e.key === ' ' || e.key === 'Enter')) state = 'menu';
+  else if (state === 'menu' && '123'.includes(e.key)) { diff = +e.key - 1; newGame(); }
+});
+addEventListener('keyup', e => keys[e.key] = false);
+
+function update() {
+  if (state !== 'play') return;
+  if (keys.ArrowLeft) targetX -= 7;
+  if (keys.ArrowRight) targetX += 7;
+  targetX = Math.max(0, Math.min(W - PW, targetX));
+  px += (targetX - px) * 0.5;
+
+  // simple AI: follows the ball with limited speed
+  const aiSpeed = DIFFS[diff].speed;
+  const center = ax + PW / 2, aim = bx + BS / 2 + aiErr;
+  if (aim < center - 6) ax -= aiSpeed;
+  else if (aim > center + 6) ax += aiSpeed;
+  ax = Math.max(0, Math.min(W - PW, ax));
+
+  bx += vx; by += vy;
+  if (bx < 0 || bx > W - BS) { vx = -vx; bx = Math.max(0, Math.min(W - BS, bx)); beep(300); }
+
+  // player paddle (bottom)
+  const py = H - 40;
+  if (vy > 0 && by + BS >= py && by + BS <= py + PH + 8 && bx + BS > px && bx < px + PW) {
+    const off = (bx + BS / 2 - (px + PW / 2)) / (PW / 2);
+    vy = -Math.min(Math.abs(vy) + 0.35, 10); vx = off * 5; by = py - BS; beep(520);
+    aiErr = (Math.random() * 2 - 1) * DIFFS[diff].err;
+  }
+  // AI paddle (top)
+  const ay = 30;
+  if (vy < 0 && by <= ay + PH && by >= ay - 8 && bx + BS > ax && bx < ax + PW) {
+    const off = (bx + BS / 2 - (ax + PW / 2)) / (PW / 2);
+    vy = Math.min(Math.abs(vy) + 0.35, 10); vx = off * 5; by = ay + PH; beep(440);
+  }
+
+  if (by < -BS) { ps++; beep(880, 0.2); check(1); }
+  if (by > H) { as++; beep(150, 0.3); check(-1); }
+}
+function check(dir) {
+  if (ps >= WIN || as >= WIN) {
+    state = 'over'; msg = ps >= WIN ? 'YOU WIN!' : 'GAME OVER';
+  } else resetBall(dir);
+}
+
+function text(s, x, y, size, align = 'center') {
+  ctx.fillStyle = GREEN; ctx.font = `bold ${size}px "Courier New", monospace`;
+  ctx.textAlign = align; ctx.fillText(s, x, y);
+}
+function draw() {
+  ctx.fillStyle = '#0a0a0a'; ctx.fillRect(0, 0, W, H);
+  ctx.fillStyle = GREEN;
+  if (state === 'menu') {
+    text('RETRO', W / 2, 220, 52); text('PONG', W / 2, 280, 52);
+    text('CHOOSE DIFFICULTY', W / 2, 305, 16);
+    ctx.strokeStyle = GREEN; ctx.lineWidth = 3;
+    DIFFS.forEach((d, i) => {
+      const y = BTN.y0 + i * BTN.gap;
+      ctx.strokeRect(BTN.x, y, BTN.w, BTN.h);
+      text(d.name, W / 2, y + 29, 22);
+    });
+    text('DRAG TO MOVE  -  FIRST TO ' + WIN, W / 2, 540, 12);
+    return;
+  }
+  for (let x = 0; x < W; x += 24) ctx.fillRect(x, H / 2 - 2, 12, 4); // net
+  text(as, W / 2, H / 2 - 40, 48); text(ps, W / 2, H / 2 + 80, 48);
+  ctx.fillRect(ax, 30, PW, PH);
+  ctx.fillRect(px, H - 40, PW, PH);
+  ctx.fillRect(bx, by, BS, BS);
+  if (state === 'over') {
+    ctx.fillStyle = 'rgba(0,0,0,.75)'; ctx.fillRect(0, 200, W, 200);
+    text(msg, W / 2, 280, 40); text(DIFFS[diff].name + ' - TAP FOR MENU', W / 2, 340, 16);
+  }
+}
+(function loop() { update(); draw(); requestAnimationFrame(loop); })();
+</script>
+</body>
+</html>
